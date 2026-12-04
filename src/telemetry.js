@@ -1,14 +1,14 @@
-import { trace, context, SpanStatusCode } from '@opentelemetry/api';
-import { WebTracerProvider } from '@opentelemetry/sdk-trace-web';
+import { trace, context, propagation, SpanStatusCode } from '@opentelemetry/api';
+import { TracerProvider, BatchSpanProcessor } from '@opentelemetry/sdk-trace';
+import { CompositePropagator, W3CBaggagePropagator, W3CTraceContextPropagator } from '@opentelemetry/core';
 import { registerInstrumentations } from '@opentelemetry/instrumentation';
 import { FetchInstrumentation } from '@opentelemetry/instrumentation-fetch';
 import { XMLHttpRequestInstrumentation } from '@opentelemetry/instrumentation-xml-http-request';
 import { DocumentLoadInstrumentation } from '@opentelemetry/instrumentation-document-load';
 import { UserInteractionInstrumentation } from '@opentelemetry/instrumentation-user-interaction';
 import { OTLPTraceExporter } from '@opentelemetry/exporter-trace-otlp-http';
-import { Resource } from '@opentelemetry/resources';
+import { resourceFromAttributes } from '@opentelemetry/resources';
 import { ATTR_SERVICE_NAME, ATTR_SERVICE_VERSION } from '@opentelemetry/semantic-conventions';
-import { BatchSpanProcessor } from '@opentelemetry/sdk-trace-web';
 import { ZoneContextManager } from '@opentelemetry/context-zone';
 
 /**
@@ -25,17 +25,12 @@ export function initTelemetry(config = {}) {
     } = config;
 
     // Create a resource with service information
-    const resource = new Resource({
+    const resource = resourceFromAttributes({
         [ATTR_SERVICE_NAME]: serviceName,
         [ATTR_SERVICE_VERSION]: serviceVersion,
         'deployment.environment': environment,
         'telemetry.sdk.language': 'javascript',
         'telemetry.sdk.name': 'opentelemetry',
-    });
-
-    // Create the tracer provider
-    const provider = new WebTracerProvider({
-        resource: resource,
     });
 
     // Configure OTLP exporter to send traces to OpenObserve
@@ -47,20 +42,31 @@ export function initTelemetry(config = {}) {
         },
     });
 
-    // Add batch span processor
-    provider.addSpanProcessor(new BatchSpanProcessor(exporter, {
-        maxQueueSize: 100,
-        maxExportBatchSize: 10,
-        scheduledDelayMillis: 500,
-    }));
-
-    // Register the provider
-    provider.register({
-        contextManager: new ZoneContextManager(),
+    // Create the tracer provider with batch span processor
+    const provider = new TracerProvider({
+        resource: resource,
+        spanProcessors: [
+            new BatchSpanProcessor({
+                exporter,
+                maxQueueSize: 100,
+                maxExportBatchSize: 10,
+                scheduledDelayMillis: 500,
+            }),
+        ],
     });
+
+    // Register global context manager, propagators, and tracer provider
+    context.setGlobalContextManager(new ZoneContextManager());
+    propagation.setGlobalPropagator(
+        new CompositePropagator({
+            propagators: [new W3CTraceContextPropagator(), new W3CBaggagePropagator()],
+        })
+    );
+    trace.setGlobalTracerProvider(provider);
 
     // Register automatic instrumentations
     registerInstrumentations({
+        tracerProvider: provider,
         instrumentations: [
             // Instrument fetch API calls
             new FetchInstrumentation({
